@@ -9,6 +9,20 @@ plugin and all CSI sidecars, with optional per-component overrides.
 Unset levels preserve existing defaults; explicit `0` is supported.
 The ZFS driver now registers its klog flags so `--v` can control verbosity.
 
+ - Chart update strategies
+The Helm chart now renders `zfsNode.updateStrategy` on the node DaemonSet and
+`zfsController.updateStrategy` on the controller Deployment. Both values were
+documented but ignored. The defaults render the same strategies as before.
+
+ - Chart service account names
+The chart now names the controller and node ServiceAccounts, and the
+RoleBindings and pods that use them, through the `serviceAccountName` helpers.
+Leaving `serviceAccount.zfsController.name` or `serviceAccount.zfsNode.name`
+empty generates `<fullname>-controller` and `<fullname>-node`, as the values
+comments describe, instead of rendering objects with an empty name. With
+`create: false` and no name, the pods use the `default` ServiceAccount. The
+default values render the same names as before.
+
  - Pool pattern based volume provisioning
 StorageClasses may now select the ZFS pool with a regular expression, using the
 new `poolpattern` parameter in place of `poolname`, so that a single
@@ -21,6 +35,23 @@ pool of their source.
 Added a third scheduling algorithm, `SpaceWeighted`, which orders nodes by the
 free space left in their pool rather than by what has already been written into
 it. `CapacityWeighted` remains the default.
+ - Per-volume encryption keys from a Secret
+A PVC can now bring its own ZFS encryption key: the
+`encryption.openebs.io/secret-name` annotation names a Secret in the PVC's
+namespace holding a 32-byte key as 64 hex characters, under `key`. It enables
+encryption, with the default cipher, on a StorageClass that leaves `encryption`
+unset, and is refused with `encryption: off`. The key is handed to ZFS on stdin,
+never stored in the `ZFSVolume`, and reloaded at mount time, so encrypted
+volumes survive node reboots. Provisioning fails fast on an empty annotation, a
+missing or invalid key, or an unknown `encryption` value, and an encrypted
+volume is refused when its PVC is unknown (no `--extra-create-metadata`). A
+clone or a restore whose PVC names another key Secret than its source's is
+rejected. Volumes encrypted by the driver carry `openebs.io/encrypted` on their
+PV: `volume` for a per-volume key, `storageclass` for the StorageClass
+`keylocation`.
+The annotation can only be set when the PVC is created: on Kubernetes >= 1.30,
+the Helm chart installs a ValidatingAdmissionPolicy that refuses adding,
+changing or removing it on an existing PVC (`encryptionPolicies.enabled`).
 
 Behaviour Changes
 
@@ -34,17 +65,40 @@ and provisioning fails immediately with `ResourceExhausted` when no pool has the
 room, or `FailedPrecondition` when no pool matches the StorageClass at all,
 instead of repeatedly attempting a create that cannot succeed. Thin volumes are
 unaffected.
+ - Publishing a raw block volume again at a target which is already mounted
+with the same device now succeeds without a second bind mount. The stacked
+mount used to stay behind after `NodeUnpublishVolume`. A target mounted with a
+different device fails the request.
  - Cloning or restoring outside the pool the StorageClass declares now fails
 with `InvalidArgument` rather than `Internal`. A clone lives in the pool of its
 source and that pool never changes, so the combination cannot become valid.
+ - The controller Deployment now owns the `CSIStorageCapacity` objects
+(`--capacity-ownerref-level=2`) instead of its ReplicaSet, so storage capacity
+keeps being updated after a rollout of the controller.
  - `CreateZFSVolume`, `CreateVolClone` and `CreateSnapClone` in `pkg/driver`
 return the provisioned `ZFSVolume` rather than the node id. These are exported,
 so the change is source incompatible for anything importing the package; it has
 no effect on the driver as deployed.
+ - A retried `ControllerExpandVolume` for a volume whose `ZFSVolume` already
+has the requested size now still asks for the node expansion. The quota or
+volsize is applied by `NodeExpandVolume`, so the retry used to complete the
+resize while the dataset or zvol kept its old size.
+ - `MountFilesystem` and `MountBlock` in `pkg/zfs` take a context, which bounds
+the wait for an encrypted zvol's device after its key is loaded. These are
+exported, so the change is source incompatible for anything importing the
+package; it has no effect on the driver as deployed.
  - Backup and restore pipeline failures now stop the peer
 When either process exits with an error, the driver stops its peer and marks
 the `ZFSBackup` or `ZFSRestore` as `Failed` instead of leaving it in `Init` or
 reporting it as `Done`.
+ - A thick provisioned dataset restored with the `refquota` quota type now
+reserves its space with `refreservation`, as a newly created or cloned volume
+does, instead of `reservation`. Volumes restored before this change keep their
+`reservation`, and a later resize adds `refreservation` on top of it, so they
+reserve their space twice. To clean such a volume up, run
+`zfs set reservation=none <dataset>`. If the volume has not been resized since
+the restore, also run `zfs set refreservation=<capacity> <dataset>` so it stays
+thick provisioned.
 
  - PVC and VolumeSnapshot identification properties
 Newly created ZFS datasets receive the ZFS user properties

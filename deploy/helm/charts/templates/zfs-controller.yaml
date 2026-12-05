@@ -13,6 +13,10 @@ spec:
     matchLabels:
       {{- include "zfslocalpv.zfsController.matchLabels" . | nindent 6 }}
   replicas: {{ .Values.zfsController.replicas }}
+  {{- with .Values.zfsController.updateStrategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   template:
     metadata:
       {{- with .Values.zfsController.podAnnotations }}
@@ -30,7 +34,7 @@ spec:
 {{- if .Values.zfsController.priorityClass.create }}
       priorityClassName: {{ template "zfslocalpv.zfsController.priorityClassName" . }}
 {{- end }}
-      serviceAccountName: {{ .Values.serviceAccount.zfsController.name }}
+      serviceAccountName: {{ include "zfslocalpv.zfsController.serviceAccountName" . }}
 {{- if .Values.zfsController.initContainers }}
       initContainers:
 {{- if eq (kindOf .Values.zfsController.initContainers) "slice" }}
@@ -104,6 +108,7 @@ spec:
             - "--feature-gates=Topology=true"
             - "--strict-topology"
             - "--enable-capacity={{ .Values.feature.storageCapacity }}"
+            - "--capacity-ownerref-level=2"
             - "--extra-create-metadata=true"
             - "--default-fstype=ext4"
             {{- include "zfslocalpv.zfsController.leaderElection" . | indent 12 }}
